@@ -4,6 +4,7 @@ import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/rule_engine_models.dart';
+import 'package:kazumi/services/plugin/search_metrics.dart';
 import 'package:kazumi/utils/async_session.dart';
 
 class PluginSearchService {
@@ -27,6 +28,7 @@ class PluginSearchService {
         infoController.pluginSearchResponseList.removeWhere(
           (response) => response.pluginName == pluginName,
         );
+        SourceMetricsStore.instance.remove(pluginName);
         infoController.pluginSearchStatus[pluginName] =
             PluginSearchStatus.pending;
         await _queryPlugin(plugin, keyword);
@@ -59,6 +61,7 @@ class PluginSearchService {
   Future<void> queryAllSource(String keyword) async {
     infoController.pluginSearchResponseList.clear();
     infoController.pluginSearchStatus.clear();
+    SourceMetricsStore.instance.clear();
 
     final plugins = List<Plugin>.of(pluginsController.pluginList);
     for (final plugin in plugins) {
@@ -75,13 +78,20 @@ class PluginSearchService {
     final session = _querySessions
         .putIfAbsent(plugin.name, AsyncSessionOwner.new)
         .begin();
+    final stopwatch = Stopwatch()..start();
     try {
       final result = await plugin.queryBangumi(
         keyword,
         shouldRethrow: true,
         cancelToken: _cancelToken,
       );
+      stopwatch.stop();
       if (_isCancelled || session.isStale) return;
+      // Recorded before the status flips: the sheet reads both on rebuild.
+      SourceMetricsStore.instance.record(
+        plugin.name,
+        SourceSearchMetrics(elapsedMs: stopwatch.elapsedMilliseconds),
+      );
       infoController.pluginSearchStatus[plugin.name] =
           PluginSearchStatus.success;
       if (result.data.isNotEmpty) {
@@ -89,15 +99,20 @@ class PluginSearchService {
       }
       infoController.pluginSearchResponseList.add(result);
     } catch (error) {
+      stopwatch.stop();
       if (_isCancelled || session.isStale) return;
-      _handleSearchError(plugin, error);
+      _handleSearchError(plugin, error, stopwatch.elapsedMilliseconds);
     }
   }
 
-  void _handleSearchError(Plugin plugin, Object error) {
+  void _handleSearchError(Plugin plugin, Object error, int elapsedMs) {
     if (error is CaptchaRequiredException) {
       KazumiLogger().i(
         'PluginSearchService: captcha required for ${error.pluginName}',
+      );
+      SourceMetricsStore.instance.record(
+        error.pluginName,
+        SourceSearchMetrics(elapsedMs: elapsedMs),
       );
       infoController.pluginSearchStatus[error.pluginName] =
           PluginSearchStatus.captcha;
@@ -107,12 +122,25 @@ class PluginSearchService {
       KazumiLogger().i(
         'PluginSearchService: no results for ${error.pluginName}',
       );
+      SourceMetricsStore.instance.record(
+        error.pluginName,
+        SourceSearchMetrics(elapsedMs: elapsedMs),
+      );
       infoController.pluginSearchStatus[error.pluginName] =
           PluginSearchStatus.noResult;
       return;
     }
     final name = error is SearchErrorException ? error.pluginName : plugin.name;
     KazumiLogger().w('PluginSearchService: search error for $name');
+    SourceMetricsStore.instance.record(
+      name,
+      SourceSearchMetrics(
+        elapsedMs: elapsedMs,
+        failureKind: classifySearchFailure(
+          error is SearchErrorException ? error.cause : error,
+        ),
+      ),
+    );
     infoController.pluginSearchStatus[name] = PluginSearchStatus.error;
   }
 

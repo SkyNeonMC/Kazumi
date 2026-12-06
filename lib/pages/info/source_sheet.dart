@@ -25,6 +25,7 @@ import 'package:kazumi/services/plugin/captcha_verification_service.dart';
 import 'package:kazumi/services/plugin/plugin_search_service.dart';
 import 'package:kazumi/services/plugin/rule_engine_models.dart'
     show RuleCancelToken;
+import 'package:kazumi/services/plugin/search_metrics.dart';
 import 'package:kazumi/utils/device.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -185,6 +186,7 @@ class _SourceSheetState extends State<SourceSheet> with KazumiDialogOwner {
                 keyword: _keywordFor(plugin.name),
                 status: widget.infoController.pluginSearchStatus[plugin.name] ??
                     PluginSearchStatus.pending,
+                metrics: SourceMetricsStore.instance.of(plugin.name),
                 results: <SearchItem>[],
               ),
           };

@@ -9,12 +9,16 @@ class _SourceSearchGroup {
     required this.keyword,
     required this.status,
     required this.results,
+    this.metrics,
   });
 
   final String name;
   final String keyword;
   final PluginSearchStatus status;
   final List<SearchItem> results;
+
+  /// Search health for the current round trip; null until it resolves.
+  final SourceSearchMetrics? metrics;
 
   bool get isSearching => status == PluginSearchStatus.pending;
   bool get hasResults =>
@@ -25,7 +29,7 @@ class _SourceSearchGroup {
         PluginSearchStatus.success =>
           results.isEmpty ? '无结果' : '${results.length} 个结果',
         PluginSearchStatus.noResult => '无结果',
-        PluginSearchStatus.error => '检索失败',
+        PluginSearchStatus.error => metrics?.failureKind?.label ?? '检索失败',
         PluginSearchStatus.captcha => '需要验证',
       };
 }
@@ -119,6 +123,23 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
           alignment: Alignment.topCenter,
           child: child,
         );
+
+  /// Green under 800ms, amber under 2.5s, error red beyond.
+  Color _latencyColor(ColorScheme colors, int elapsedMs) {
+    if (elapsedMs < 800) return colors.primary;
+    if (elapsedMs < 2500) return const Color(0xFFF0A020);
+    return colors.error;
+  }
+
+  /// Failure-specific guidance shown under a source that returned nothing.
+  String _failureHint(SourceFailureKind? kind) => switch (kind) {
+        SourceFailureKind.timeout => '请求超时，站点可能较慢或无法直连。',
+        SourceFailureKind.blocked => '站点拒绝了请求，可能需要验证或更换网络。',
+        SourceFailureKind.notFound => '检索地址不存在，规则可能已过期。',
+        SourceFailureKind.parseEmpty => '页面能打开但没有解析出结果，规则可能已失效。',
+        SourceFailureKind.network => '连接失败，请检查网络或站点是否可用。',
+        null || SourceFailureKind.unknown => '可以重试，或打开网站检查是否可用。',
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -222,6 +243,19 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
                                 ),
                               )),
                               const SizedBox(width: 8),
+                              if (group.metrics != null && !group.isSearching)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: Text(
+                                    group.metrics!.latencyLabel,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: _latencyColor(
+                                        colors,
+                                        group.metrics!.elapsedMs,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               Text(
                                 group.statusLabel,
                                 style: theme.textTheme.labelMedium?.copyWith(
@@ -292,9 +326,9 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
               ],
             ),
           PluginSearchStatus.captcha =>
-            _buildSourceIssue(group.name, requiresVerification: true),
+            _buildSourceIssue(group, requiresVerification: true),
           PluginSearchStatus.error =>
-            _buildSourceIssue(group.name, requiresVerification: false),
+            _buildSourceIssue(group, requiresVerification: false),
         },
       );
     }
@@ -430,8 +464,9 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
         ),
       );
 
-  Widget _buildSourceIssue(String sourceName,
+  Widget _buildSourceIssue(_SourceSearchGroup group,
       {required bool requiresVerification}) {
+    final sourceName = group.name;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final (icon, title, hint, action, onAction) = requiresVerification
@@ -445,7 +480,7 @@ class _SourceSheetViewState extends State<_SourceSheetView> {
         : (
             Icons.error_outline_rounded,
             '检索失败',
-            '可以重试，或打开网站检查是否可用。',
+            _failureHint(group.metrics?.failureKind),
             '重试',
             () => widget.onRetry(sourceName),
           );
